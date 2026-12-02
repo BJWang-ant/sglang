@@ -1,0 +1,312 @@
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+from torch import nn
+
+from sglang.kernels.ops.sampling.topk import radix_topk as _radix_topk
+from sglang.srt.models import dflash
+from sglang.srt.models.xpress import Qwen3XPressModel, XPressRefinerHead
+from sglang.srt.speculative.dflash_worker_v2 import (
+    _validate_xpress_lm_head,
+    _XPressDraftSampler,
+)
+from sglang.test.ci.ci_register import register_cpu_ci, register_cuda_ci
+
+register_cpu_ci(est_time=10, suite="base-a-test-cpu")
+register_cuda_ci(est_time=20, stage="base-b", runner_config="1-gpu-small")
+
+
+def _head(device, topc=0):
+    torch.manual_seed(17)
+    head = XPressRefinerHead(61, 32, 8, rank=32, mlp_hidden=64, topc=topc)
+    return head.to(
+        device=device, dtype=torch.bfloat16 if device == "cuda" else torch.float32
+    )
+
+
+def test_xpress_mixer_folds_training_residual():
+    head = _head("cpu")
+    raw = torch.randn_like(head.mix_L)
+    h = torch.randn(2, 8, 32)
+    prev = torch.randint(0, 61, (2, 8))
+    cache = head.hidden_cache(h)
+    x = head.in_proj(torch.cat([cache, head.w1(prev)], dim=-1))
+    causal = raw.tril()
+    mixed = x + torch.bmm(causal, x.permute(2, 1, 0)).permute(2, 1, 0)
+    expected = head.w2(
+        mixed
+        + head.mlp_down(
+            torch.nn.functional.silu(head.mlp_gate(mixed)) * head.mlp_up(mixed)
+        )
+    )
+    head.fold_from_raw_(raw)
+    torch.testing.assert_close(head.refine_bias(prev, cache), expected)
+
+
+def test_xpress_mixer_is_causal():
+    head = _head("cpu")
+    head.fold_from_raw_(torch.randn_like(head.mix_L) * 0.3)
+    hidden = torch.randn(2, 8, 32)
+    prev = torch.randint(0, 61, (2, 8))
+    hcache = head.hidden_cache(hidden)
+    bias = head.refine_bias(prev, hcache)
+    changed = prev.clone()
+    changed[:, 5] = (changed[:, 5] + 1) % 61
+    changed_bias = head.refine_bias(changed, hcache)
+    torch.testing.assert_close(changed_bias[:, :5], bias[:, :5])
+    assert not torch.allclose(changed_bias[:, 5:], bias[:, 5:])
+
+
+def test_xpress_target_head_validation():
+    head = _head("cpu")
+    target_head = nn.Linear(32, 64, bias=False)  # A padded vocabulary is valid.
+    config = SimpleNamespace(hidden_size=32)
+    _validate_xpress_lm_head(target_head, head, config)
+
+    class QuantizedMethod:
+        def apply(self, layer, x, bias):
+            return x
+
+    target_head.quant_method = QuantizedMethod()
+    with pytest.raises(ValueError, match="unquantized"):
+        _validate_xpress_lm_head(target_head, head, config)
+
+    target_head.quant_method = None
+    with pytest.raises(ValueError, match="shape"):
+        _validate_xpress_lm_head(nn.Linear(31, 64, bias=False), head, config)
+
+
+@pytest.mark.parametrize("logit_scale", [1.0, 2.5])
+def test_xpress_sampler_uses_target_head_and_anchor(logit_scale):
+    head = _head("cpu")
+    expected_tokens = torch.randint(0, 61, (2, 7))
+    head.jacobi_refine_greedy = Mock(return_value=expected_tokens)
+    model = SimpleNamespace(
+        config=SimpleNamespace(vocab_size=61, hidden_size=32, logit_scale=logit_scale),
+        xpress_head=head,
+        num_jacobi_passes=5,
+    )
+    target_head = nn.Linear(32, 64, bias=False)
+    sampler = _XPressDraftSampler(
+        draft_model=model, lm_head=target_head, block_size=8, max_bs=4, device="cpu"
+    )
+    hidden = torch.randn(16, 32)
+    input_ids = torch.arange(16)
+    sampler(hidden, input_ids)
+
+    base, observed_hidden, anchor, passes = head.jacobi_refine_greedy.call_args.args
+    expected_base = hidden.view(2, 8, 32) @ target_head.weight[:61].T
+    torch.testing.assert_close(base, expected_base * logit_scale)
+    torch.testing.assert_close(observed_hidden, hidden.view(2, 8, 32))
+    torch.testing.assert_close(anchor, torch.tensor([0, 8]))
+    assert passes == 5
+    assert sampler.out.numel() == 28
+    torch.testing.assert_close(sampler.out[:14], expected_tokens.reshape(-1))
+
+
+def test_worker_builds_xpress_sampler(monkeypatch):
+    from sglang.srt.speculative import dflash_worker_v2 as worker_mod
+
+    monkeypatch.setattr(
+        worker_mod.envs.SGLANG_DFLASH_EAGER_DRAFT_SAMPLER, "get", lambda: False
+    )
+    monkeypatch.setattr(
+        worker_mod,
+        "get_exec",
+        lambda: SimpleNamespace(
+            graph=SimpleNamespace(
+                cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(bs=[1, 4]))
+            )
+        ),
+    )
+    head = _head("cpu")
+    model = SimpleNamespace(
+        config=SimpleNamespace(vocab_size=61, hidden_size=32),
+        xpress_head=head,
+        num_jacobi_passes=6,
+    )
+    target_head = nn.Linear(32, 64, bias=False)
+    worker = SimpleNamespace(
+        block_size=8,
+        xpress=head,
+        draft_model=model,
+        device="cpu",
+        _target_worker=SimpleNamespace(
+            model_runner=SimpleNamespace(model=SimpleNamespace(lm_head=target_head))
+        ),
+    )
+    sampler = worker_mod.DFlashWorkerV2._maybe_build_draft_sampler(worker)
+    assert isinstance(sampler, _XPressDraftSampler)
+    assert sampler.draft_model is model
+    assert sampler.out.numel() == 28
+
+
+def test_xpress_checkpoint_load_folds_mixer(monkeypatch):
+    model = Qwen3XPressModel.__new__(Qwen3XPressModel)
+    nn.Module.__init__(model)
+    model.layers = nn.ModuleList()
+    model.projector_type = None
+    model.xpress_head = _head("cpu")
+    head = model.xpress_head
+    raw = torch.randn_like(head.mix_L)
+    weights = [
+        ("xpress_head.w1.weight", torch.randn_like(head.w1.weight)),
+        ("xpress_head.down_h.weight", torch.randn_like(head.down_h.weight)),
+        ("xpress_head.down_g.weight", torch.randn_like(head.down_g.weight)),
+        ("xpress_head.in_proj.weight", torch.randn_like(head.in_proj.weight)),
+        ("xpress_head.mlp.gate_proj.weight", torch.randn_like(head.mlp_gate.weight)),
+        ("xpress_head.mlp.up_proj.weight", torch.randn_like(head.mlp_up.weight)),
+        ("xpress_head.mlp.down_proj.weight", torch.randn_like(head.mlp_down.weight)),
+        ("xpress_head.w2.weight", torch.randn_like(head.w2.weight)),
+        ("xpress_head.mix.L", raw),
+    ]
+
+    build_buffers = Mock(wraps=head.build_fused_buffers)
+    monkeypatch.setattr(head, "build_fused_buffers", build_buffers)
+    model.load_weights(weights)
+    build_buffers.assert_called_once_with()
+    torch.testing.assert_close(head.mix_L, raw.tril() + torch.eye(head.block_size))
+    torch.testing.assert_close(head._fused_buf["mix_kjc"], head.mix_L.permute(1, 2, 0))
+    torch.testing.assert_close(
+        head._fused_buf["w2_t"], dict(weights)["xpress_head.w2.weight"].T
+    )
+
+
+def test_xpress_post_load_refreshes_fused_mixer():
+    model = Qwen3XPressModel.__new__(Qwen3XPressModel)
+    nn.Module.__init__(model)
+    model.layers = nn.ModuleList()
+    model.xpress_head = _head("cpu")
+    model.post_load_weights()
+    old_mixer = model.xpress_head._fused_buf["mix_kjc"].clone()
+    model.xpress_head.fold_from_raw_(torch.randn_like(model.xpress_head.mix_L))
+    model.post_load_weights()
+    assert not torch.equal(model.xpress_head._fused_buf["mix_kjc"], old_mixer)
+
+
+def test_xpress_post_load_runs_parent_before_refiner(monkeypatch):
+    model = Qwen3XPressModel.__new__(Qwen3XPressModel)
+    nn.Module.__init__(model)
+    model.xpress_head = _head("cpu")
+    events = []
+
+    class FakeMLAAttention:
+        def absorb_kv_b_proj(self):
+            events.append("parent")
+
+    # Exercise the real parent hook without constructing a GPU attention layer.
+    monkeypatch.setattr(dflash, "DFlashMLAAttention", FakeMLAAttention)
+    model.layers = [SimpleNamespace(self_attn=FakeMLAAttention())]
+    build_fused_buffers = model.xpress_head.build_fused_buffers
+
+    def build_after_parent():
+        events.append("refiner")
+        build_fused_buffers()
+
+    monkeypatch.setattr(model.xpress_head, "build_fused_buffers", build_after_parent)
+    model.post_load_weights()
+    assert events == ["parent", "refiner"]
+    old_mixer = model.xpress_head._fused_buf["mix_kjc"].clone()
+    model.xpress_head.fold_from_raw_(torch.randn_like(model.xpress_head.mix_L))
+    model.post_load_weights()
+    assert events == ["parent", "refiner", "parent", "refiner"]
+    assert not torch.equal(model.xpress_head._fused_buf["mix_kjc"], old_mixer)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("topc", [0, 8])
+def test_xpress_fused_jacobi_matches_reference(topc):
+    head = _head("cuda", topc=topc)
+    head.fold_from_raw_(torch.randn_like(head.mix_L) * 0.1)
+    head.build_fused_buffers()
+    base = torch.randn(2, 8, 61, device="cuda", dtype=torch.bfloat16)
+    hidden = torch.randn(2, 8, 32, device="cuda", dtype=torch.bfloat16)
+    anchor = torch.randint(0, 61, (2,), device="cuda")
+    block = torch.cat([anchor[:, None], base[:, 1:].argmax(dim=-1)], dim=1)
+    candidates = (
+        _radix_topk(base[:, 1:].reshape(-1, 61), topc)[1].view(2, 7, topc)
+        if topc
+        else None
+    )
+    cache = head.hidden_cache(hidden)
+    for _ in range(4):
+        prev = torch.cat([anchor[:, None], block[:, :-1]], dim=1)
+        refined = base + head.refine_bias(prev, cache)
+        if candidates is None:
+            block[:, 1:] = refined[:, 1:].argmax(dim=-1)
+        else:
+            scores = refined[:, 1:].gather(-1, candidates)
+            block[:, 1:] = candidates.gather(
+                -1, scores.argmax(dim=-1, keepdim=True)
+            ).squeeze(-1)
+    actual = head.jacobi_refine_greedy(base, hidden, anchor, 4)
+    torch.testing.assert_close(actual, block[:, 1:])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("topc", [0, 8])
+@torch.no_grad()
+def test_xpress_fused_jacobi_uses_strided_anchors(topc):
+    head = _head("cuda", topc=topc)
+    for param in head.parameters():
+        param.zero_()
+    head.w1.weight[1:3, 0] = 1
+    head.w1.weight[60, 0] = -1
+    head.in_proj.weight[0, 2 * head.rank] = 1
+    # Slot 1's score depends on the anchor embedding consumed at slot 0.
+    head.mix_L[0, 1, 0] = 1
+    head.w2.weight[3, 0] = 1
+    head.w2.weight[4, 0] = -1
+    head.build_fused_buffers()
+
+    hidden = torch.zeros((2, 8, 32), device="cuda", dtype=torch.bfloat16)
+    base = torch.full((2, 8, 61), -10, device="cuda", dtype=torch.bfloat16)
+    base[..., 3:5] = 0
+    input_ids = torch.full((2, 8), 60, device="cuda")
+    input_ids[:, 0] = torch.tensor([1, 2], device="cuda")
+    actual = head.jacobi_refine_greedy(base, hidden, input_ids[:, 0], 1)
+    torch.testing.assert_close(actual[:, 0], torch.tensor([3, 3], device="cuda"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("topc", [0, 8])
+def test_xpress_sampler_cuda_graph_replay(topc):
+    head = _head("cuda", topc=topc)
+    head.fold_from_raw_(torch.randn_like(head.mix_L) * 0.1)
+    head.build_fused_buffers()
+    model = SimpleNamespace(
+        config=SimpleNamespace(vocab_size=61, hidden_size=32),
+        xpress_head=head,
+        num_jacobi_passes=4,
+    )
+    target_head = nn.Linear(32, 64, bias=False, device="cuda", dtype=torch.bfloat16)
+    sampler = _XPressDraftSampler(
+        draft_model=model, lm_head=target_head, block_size=8, max_bs=2, device="cuda"
+    )
+    hidden = torch.randn(16, 32, device="cuda", dtype=torch.bfloat16)
+    input_ids = torch.randint(0, 61, (16,), device="cuda")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.inference_mode():
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                sampler(hidden, input_ids)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            sampler(hidden, input_ids)
+        torch.cuda.current_stream().wait_stream(stream)
+        for _ in range(2):
+            hidden.copy_(torch.randn_like(hidden))
+            input_ids.copy_(torch.randint(0, 61, input_ids.shape, device="cuda"))
+            sampler(hidden, input_ids)
+            expected = sampler.out.clone()
+            sampler.out.fill_(-1)
+            graph.replay()
+            torch.testing.assert_close(sampler.out, expected)
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

@@ -440,6 +440,7 @@ def test_worker_folds_a_gate_admitted_quantized_selector_head(monkeypatch):
     )
     worker = SimpleNamespace(
         block_size=8,
+        xpress=None,
         selector=object(),
         _target_tp_rank=0,
         ps=SimpleNamespace(tp_rank=0),
