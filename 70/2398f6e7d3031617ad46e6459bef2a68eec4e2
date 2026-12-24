@@ -1,0 +1,42 @@
+python/sglang/srt/layers/cp/bcg/__init__.py
+  s_86a838412135bd::t_7c186a0c2eea9e 69-74
+python/sglang/srt/managers/scheduler_components/metrics_reporter.py
+  s_86a838412135bd::t_7c186a0c2eea9e 756,815-816
+python/sglang/srt/arg_groups/deepseek_v4_hook.py
+  s_86a838412135bd::t_7c186a0c2eea9e 481-488,501-502,547
+python/sglang/srt/managers/utils.py
+  s_86a838412135bd::t_7c186a0c2eea9e 217
+python/sglang/srt/layers/attention/deepseek_v4_backend.py
+  s_86a838412135bd::t_7c186a0c2eea9e 692-696,2019-2022,2109-2110,2134,2238,2252,2262,3558-3564,4786-4788
+python/sglang/srt/layers/cp/bcg/bcg.py
+  s_86a838412135bd::t_7c186a0c2eea9e 19,329-338
+python/sglang/srt/disaggregation/prefill.py
+  s_86a838412135bd::t_7c186a0c2eea9e 2029
+python/sglang/srt/arg_groups/fields/exec_.py
+  s_86a838412135bd::t_7c186a0c2eea9e 772-778
+python/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
+  s_86a838412135bd::t_7c186a0c2eea9e 534-552
+python/sglang/srt/managers/tp_worker.py
+  s_86a838412135bd::t_7c186a0c2eea9e 772-776,813,904
+python/sglang/srt/managers/scheduler_components/batch_result_processor.py
+  s_86a838412135bd::t_7c186a0c2eea9e 832-834
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "702398f6e7d3031617ad46e6459bef2a68eec4e2",
+  "prompts": {},
+  "sessions": {
+    "s_86a838412135bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e86f-f803-7eb3-a8c0-2502c8d2814a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "阿丙 <wangbingjia.wbj@ant-intl.com>"
+    }
+  },
+  "trace_turns": {
+    "t_7c186a0c2eea9e": 86
+  }
+}
