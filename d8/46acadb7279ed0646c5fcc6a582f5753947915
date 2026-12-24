@@ -1,0 +1,50 @@
+python/sglang/srt/model_executor/runner/prefill_cuda_graph_runner.py
+  s_86a838412135bd::t_0e9a1c42555969 110,2234
+python/sglang/srt/model_executor/model_interfaces.py
+  s_86a838412135bd::t_0e9a1c42555969 7,14-18,68-69,71-86,89-90,92,94-99
+python/sglang/srt/models/deepseek_v4.py
+  s_86a838412135bd::t_0e9a1c42555969 167-168,5180-5184
+test/registered/unit/model_executor/test_num_token_non_padded_localization.py
+  s_86a838412135bd::t_0e9a1c42555969 38
+python/sglang/srt/model_executor/runner/eager_runner.py
+  s_86a838412135bd::t_0e9a1c42555969 48-51,425-426
+python/sglang/srt/models/nemotron_h.py
+  s_86a838412135bd::t_0e9a1c42555969 79,951
+python/sglang/srt/model_executor/model_runner.py
+  s_86a838412135bd::t_0e9a1c42555969 185,2521
+test/registered/e2e/model_executor/test_cp_decoder_tail_graph.py
+  s_86a838412135bd::t_0e9a1c42555969 43
+python/sglang/srt/layers/attention/deepseek_v4_backend.py
+  s_86a838412135bd::t_0e9a1c42555969 1389,1398,2695-2702,2879-2881
+docs/docs/advanced_features/server_arguments.mdx
+  s_86a838412135bd::t_0e9a1c42555969 2810-2814
+python/sglang/srt/models/deepseek_v4_replay_tail.py
+  s_86a838412135bd::t_0e9a1c42555969 497-506,988-1014,1200-1207
+test/registered/unit/model_executor/test_cp_model_interfaces.py
+  s_86a838412135bd::t_0e9a1c42555969 17-18,20,24-26,40-44,84-148,255-268
+python/sglang/srt/models/nano_nemotron_vl.py
+  s_86a838412135bd::t_0e9a1c42555969 38,441
+python/sglang/srt/arg_groups/field_order.py
+  s_86a838412135bd::t_0e9a1c42555969 629
+test/registered/unit/models/test_deepseek_v41_cp_bounded_replay.py
+  s_86a838412135bd::t_0e9a1c42555969 16,33,35-38,40-42,76-85,394,399,415,419,434,437-467,1284,1286,1372-1520,1559,2194,2234,2249-2254,2309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "d846acadb7279ed0646c5fcc6a582f5753947915",
+  "prompts": {},
+  "sessions": {
+    "s_86a838412135bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e86f-f803-7eb3-a8c0-2502c8d2814a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "阿丙 <wangbingjia.wbj@ant-intl.com>"
+    }
+  },
+  "trace_turns": {
+    "t_0e9a1c42555969": 86
+  }
+}
