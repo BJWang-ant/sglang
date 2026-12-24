@@ -1,0 +1,26 @@
+test/registered/unit/layers/quantization/test_mxfp4_cutlass_tp_shard.py
+  s_86a838412135bd::t_295e9bcd09d21d 300,415-417
+test/registered/unit/layers/test_dsv41_late_layer_tail_readers.py
+  s_86a838412135bd::t_577c132b154498 363
+  s_86a838412135bd::t_295e9bcd09d21d 368
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "33818ab935c99a23d0163b767521346cb4f688c8",
+  "prompts": {},
+  "sessions": {
+    "s_86a838412135bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e86f-f803-7eb3-a8c0-2502c8d2814a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "阿丙 <wangbingjia.wbj@ant-intl.com>"
+    }
+  },
+  "trace_turns": {
+    "t_295e9bcd09d21d": 88,
+    "t_577c132b154498": 88
+  }
+}
